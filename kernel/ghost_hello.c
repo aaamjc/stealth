@@ -13,6 +13,7 @@
 #include <linux/init.h>
 #include <linux/kprobes.h>
 #include <linux/version.h>
+#include <linux/vermagic.h>	// VERMAGIC_STRING（module.h 不会自动带入）
 
 // 5.7+ kallsyms_lookup_name 不再 EXPORT_SYMBOL。
 // 标准取址技巧：注册一个 kprobe，注册成功后 kp.addr 就是目标符号地址。
@@ -47,7 +48,11 @@ static int __init ghost_hello_init(void)
 	int i;
 
 	pr_info("ghost_hello: ==== loaded ====\n");
+#ifdef VERMAGIC_STRING
 	pr_info("ghost_hello: vermagic = %s\n", VERMAGIC_STRING);
+#else
+	pr_info("ghost_hello: vermagic = %s\n", UTS_RELEASE);
+#endif
 	pr_info("ghost_hello: kernel   = %d.%d.%d\n",
 		(LINUX_VERSION_CODE >> 16) & 0xff,
 		(LINUX_VERSION_CODE >> 8) & 0xff,
