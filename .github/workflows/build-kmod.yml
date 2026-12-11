@@ -48,15 +48,11 @@ jobs:
           cp kernel/configs/plf110-a16.config kernel-src/.config
           cd kernel-src
 
-          # ★ 关键：MODVERSIONS 必须保持开启
-          #   1) 真机内核 CONFIG_MODVERSIONS=y，它的 vermagic 里带 "modversions"，
-          #      我们编出来的 vermagic 也必须带，否则 same_magic() 直接 -ENOEXEC
-          #   2) 开启后 modpost 才会生成 __versions 段；段不存在时
-          #      check_version() 会走 try_to_force_load()，而本内核没开
-          #      CONFIG_MODULE_FORCE_LOAD → 静默返回 -ENOEXEC
-          #   段里的 CRC 条目会在下一步被清空（见 Strip versions payload）
-          ./scripts/config --enable MODVERSIONS
-          # 2) 关模块签名：真机 config 里的签名 key 路径在源码树里不存在
+          # 关掉 MODVERSIONS：不生成 __versions 段、不在 vermagic 里拼 modversions。
+          # 这两件事后面用 objcopy 统一补（见 Patch module for device kernel），
+          # 比依赖 modpost 在缺 Module.symvers 时的行为更可控。
+          ./scripts/config --disable MODVERSIONS
+          # 关模块签名：真机 config 里的签名 key 路径在源码树里不存在
           ./scripts/config --disable MODULE_SIG
           ./scripts/config --disable MODULE_SIG_ALL
           ./scripts/config --disable MODULE_SIG_FORCE
@@ -89,25 +85,33 @@ jobs:
           make -C kernel-src M="$PWD/kernel" ARCH=arm64 LLVM=1 \
                KBUILD_MODPOST_WARN=1 KCFLAGS="-Wno-error" modules
 
-      # 清空 __versions 段的内容。
-      #   段本身必须存在 → 否则 check_version() 走 try_to_force_load() → -ENOEXEC
-      #   段里不能有条目 → 没 Module.symvers 时 modpost 生成的 CRC 全是 0，
-      #                     check_version() 一比就不匹配，同样 -ENOEXEC
-      #   空段（0 条目）→ 循环不执行 → return 1，全部放行
-      - name: Strip versions payload
+      # 统一修补，让产物能被 CONFIG_MODVERSIONS=y 的 Android 内核接受。
+      #
+      # 两件事缺一不可：
+      #   A. .modinfo 的 vermagic 必须带 "modversions"
+      #      内核同名字符串里就有，same_magic() 是字面比较。
+      #   B. 必须存在 __versions 段，且段内 0 条目
+      #      段不存在 → check_version() 走 try_to_force_load()
+      #                 → 本内核未开 CONFIG_MODULE_FORCE_LOAD → 静默 -ENOEXEC
+      #      段有条目 → 没 Module.symvers，CRC 全 0，一比就不匹配 → -ENOEXEC
+      #      段存在且空 → 循环 0 次 → return 1 → 放行
+      - name: Patch module for device kernel
         run: |
           : > empty.bin
           for f in kernel/*.ko; do
-            if llvm-readelf -S "$f" | grep -q '__versions'; then
-              llvm-objcopy --update-section "__versions=empty.bin" "$f"
-              echo "OK   stripped __versions in $f"
-            else
-              echo "WARN $f 没有 __versions 段 —— MODVERSIONS 可能没生效"
-            fi
-          done
-          echo "--- 段表核对 ---"
-          for f in kernel/*.ko; do
+            base=$(basename "$f" .ko)
+
+            llvm-objcopy --dump-section ".modinfo=modinfo_$base.bin" "$f"
+            python3 tools/patch_modinfo.py "modinfo_$base.bin"
+            llvm-objcopy --update-section ".modinfo=modinfo_$base.bin" "$f" "tmp_$base.ko"
+            llvm-objcopy --add-section __versions=empty.bin \
+              --set-section-flags __versions=alloc,load,readonly,data \
+              "tmp_$base.ko" "$f"
+            rm -f "tmp_$base.ko" "modinfo_$base.bin"
+
+            echo "=== $f ==="
             llvm-readelf -S "$f" | grep -E '__versions|\.modinfo'
+            llvm-readelf -p .modinfo "$f" | grep -o 'vermagic=[^\[]*' | head -1
           done
 
       - name: Align vermagic
