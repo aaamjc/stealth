@@ -114,9 +114,8 @@ P2 起才碰"往别人进程里放代码"，风险陡增。
 
 | 步骤 | 内容 | 状态 |
 |---|---|---|
-| **P0-1** | 装 Linux 编译环境（WSL2 + 交叉工具链） | ⏳ 待执行 |
-| **P0-2** | 拉 6.1 内核源码 + `modules_prepare` | ⏳ |
-| **P0-3** | 编 `hello.ko` + vermagic 对齐 + insmod 成功 | ⏳ |
+| **P0-1** | 推到 GitHub，CI 编出 `ghost_hello.ko`（vermagic 对齐） | ⏳ 待执行 |
+| **P0-2** | 下载 artifact → `insmod` 成功 → `dmesg` 看到 4 行探针输出 | ⏳ |
 | P1-1 | kprobe `vfs_read` 观测 `/proc/self/maps` 读取 | ⏳ |
 | P1-2 | 改写输出：删行 + status 数值校正 | ⏳ |
 | P2-1 | workqueue 向目标 mm `vm_mmap` 写 canary | ⏳ |
@@ -127,6 +126,15 @@ P2 起才碰"往别人进程里放代码"，风险陡增。
 | P5-1 | 内核视图过滤（modules / kallsyms / dmesg） | ⏳ |
 | P6-1 | 13 项探针全绿 | ⏳ |
 | P6-2 | 微信/QQ 实跑 24h | ⏳ |
+
+### 为什么 P0 走 CI 而不是本地 WSL
+
+本地 WSL 需要从 Microsoft 下载发行版（`aka.ms`），在你的网络环境下大概率不通，
+且内核构建还要额外装 `build-essential / bc / bison / flex / libssl-dev / libelf-dev`
+（来自 Ubuntu 源）。GitHub Actions 的 `ubuntu-24.04` runner 一次全解决，
+而且内核源码本来就要从 GitHub 拉 —— 唯一的通道正好用得上。
+
+代价：每次迭代 5–10 分钟。P0 之后如果迭代变频繁，再考虑本地 WSL2。
 
 ---
 
