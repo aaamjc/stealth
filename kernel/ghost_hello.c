@@ -1,4 +1,4 @@
-// ghost/kernel/hello.c
+// ghost/kernel/ghost_hello.c
 //
 // P0 探针模块。一次 insmod 验证四件事：
 //   1. vermagic / CRC 对得上（模块能加载本身）
@@ -7,13 +7,20 @@
 //   4. 关键注入符号是否可见
 //
 // 验收：`dmesg | grep ghost_hello` 出现 4 行，且符号地址都不是 0000000000000000。
+//
+// 关于 vermagic：linux/vermagic.h 里有
+//     #ifndef MODULE
+//     #error "This header can be included from kernel/module.c or *.mod.c only"
+// 外部模块的 .c 里 MODULE 没定义，所以拿不到 VERMAGIC_STRING。
+// 完整 vermagic 由 CI 的 `strings | grep vermagic` 从 .modinfo 段读出；
+// 模块内部只打印编译期 UTS_RELEASE，用来和真机 `uname -r` 对照。
 
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
 #include <linux/kprobes.h>
 #include <linux/version.h>
-#include <linux/vermagic.h>	// VERMAGIC_STRING（module.h 不会自动带入）
+#include <generated/utsrelease.h>	// UTS_RELEASE
 
 // 5.7+ kallsyms_lookup_name 不再 EXPORT_SYMBOL。
 // 标准取址技巧：注册一个 kprobe，注册成功后 kp.addr 就是目标符号地址。
@@ -48,12 +55,8 @@ static int __init ghost_hello_init(void)
 	int i;
 
 	pr_info("ghost_hello: ==== loaded ====\n");
-#ifdef VERMAGIC_STRING
-	pr_info("ghost_hello: vermagic = %s\n", VERMAGIC_STRING);
-#else
-	pr_info("ghost_hello: vermagic = %s\n", UTS_RELEASE);
-#endif
-	pr_info("ghost_hello: kernel   = %d.%d.%d\n",
+	pr_info("ghost_hello: built-for = %s\n", UTS_RELEASE);
+	pr_info("ghost_hello: kernel    = %d.%d.%d\n",
 		(LINUX_VERSION_CODE >> 16) & 0xff,
 		(LINUX_VERSION_CODE >> 8) & 0xff,
 		LINUX_VERSION_CODE & 0xff);
