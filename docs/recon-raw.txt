@@ -1,0 +1,127 @@
+########## 1 内核 ##########
+-- uname -r
+6.1.157-android14-11-o-gc2dad16af736
+-- uname -m
+aarch64
+-- /proc/version
+Linux version 6.1.157-android14-11-o-gc2dad16af736 (build-user@build-host) (Android (10087095, +pgo, +bolt, +lto, -mlgo, based on r487747c) clang version 17.0.2 (https://android.googlesource.com/toolchain/llvm-project d9f89f4d16663d5012e5c09495f3b30ece3d2362), LLD 17.0.2) #1 SMP PREEMPT Thu Aug  6 13:42:17 UTC 2026
+-- page size
+4096
+
+########## 2 内核配置 ##########
+CONFIG_BPF_SYSCALL=y
+CONFIG_KALLSYMS=y
+CONFIG_KALLSYMS_ALL=y
+CONFIG_KALLSYMS_BASE_RELATIVE=y
+CONFIG_ARM64_PTR_AUTH=y
+CONFIG_ARM64_PTR_AUTH_KERNEL=y
+CONFIG_ARM64_BTI=y
+# CONFIG_ARM64_BTI_KERNEL is not set
+CONFIG_KPROBES=y
+CONFIG_MODULES_USE_ELF_RELA=y
+CONFIG_STRICT_KERNEL_RWX=y
+CONFIG_STRICT_MODULE_RWX=y
+CONFIG_MODULE_SIG_FORMAT=y
+CONFIG_MODULES=y
+CONFIG_MODULE_UNLOAD=y
+# CONFIG_MODULE_UNLOAD_TAINT_TRACKING is not set
+CONFIG_MODVERSIONS=y
+CONFIG_MODULE_SIG=y
+# CONFIG_MODULE_SIG_FORCE is not set
+# CONFIG_MODULE_SIG_PROTECT is not set
+# CONFIG_MODULE_SIG_ALL is not set
+CONFIG_MODULE_SIG_SHA1=y
+# CONFIG_MODULE_SIG_SHA224 is not set
+# CONFIG_MODULE_SIG_SHA256 is not set
+# CONFIG_MODULE_SIG_SHA384 is not set
+# CONFIG_MODULE_SIG_SHA512 is not set
+CONFIG_MODULE_SIG_HASH="sha1"
+CONFIG_MODULES_TREE_LOOKUP=y
+CONFIG_MODULE_SIG_KEY="$(DEVICE_MODULES_REL_DIR)/certs/mtk_signing_key.pem"
+CONFIG_MODULE_SIG_KEY_TYPE_RSA=y
+# CONFIG_MODULE_SIG_KEY_TYPE_ECDSA is not set
+CONFIG_DEBUG_INFO_BTF=y
+CONFIG_DEBUG_INFO_BTF_MODULES=y
+CONFIG_KPROBE_EVENTS=y
+CONFIG_BPF_EVENTS=y
+
+########## 3 模块加载能力 ##########
+-- /proc/sys/kernel/tainted
+12801
+-- /proc/modules (ksu)
+-- /sys/module 数量
+723
+-- kernelsu sysfs
+NO_KSU_SYSFS
+-- kernelsu vermagic 候选
+-- 现有模块 vermagic(从 /sys/module 抽样)
+-- insmod 路径
+/system/bin/insmod
+lrwxr-xr-x 1 root shell 6 2026-08-11 12:00 /system/bin/insmod -> toybox
+-- modprobe
+/system/bin/modprobe
+
+########## 4 自省设施 ##########
+-- btf
+-r--r--r-- 1 root root 5820471 2026-12-12 02:26 /sys/kernel/btf/vmlinux
+-- kallsyms 行数
+476435
+-- kallsyms 名字可见性
+11
+-- kptr_restrict
+2
+-- tracing 挂载
+tracefs on /sys/kernel/tracing type tracefs (rw,seclabel,relatime,gid=3012)
+-- kprobe_events
+-rw-r----- 1 root readtracefs 0 2026-12-12 01:14 /sys/kernel/tracing/kprobe_events
+-- kprobe_events 可写?
+WRITABLE
+
+########## 5 kallsyms 关键符号 ##########
+__arm64_sys_setresuid = 1
+__arm64_sys_setresgid = 1
+task_pt_regs = 0
+kthread_use_mm = 1
+vm_mmap = 1
+access_process_vm = 1
+register_kprobe = 1
+unregister_kprobe = 1
+kallsyms_lookup_name = 1
+seq_read = 1
+vfs_read = 1
+do_exit = 1
+ksys_read = 1
+
+########## 6 设备编译能力 ##########
+-- clang
+-- gcc
+-- make
+-- python
+-- /data/adb/ksu
+KernelSU_NULL
+bin
+lib
+log
+profile
+-- ksu bin
+bootctl
+busybox
+ksud
+resetprop
+znctl
+
+########## 7 SELinux / 分区 ##########
+-- getenforce
+Enforcing
+-- cmdline
+console=ttynull stack_depot_disable=on cgroup_disable=pressure kasan.page_alloc.sample=10 kasan.stacktrace=off kvm-arm.mode=protected bootconfig ioremap_guard  console=tty0 root=/dev/ram nosoftlockup kasan.page_alloc.sample=1 transparent_hugepage=never cgroup.memory=nosocket,nokmem disable_dma32=on 8250.nr_uarts=4 vmalloc=400M swiotlb=noforce log_buf_len=2m loop.hw_queue_depth=15 firmware_class.path=/vendor/firmware MT6379 EVT = 00 loop.max_part=7 ufshcd_core.poll_queues=0 arm64.nomte mtk_printk_ctrl.disable_uart=1 usb2jtag_mode=0 phx_rus_conf.main_on=1 phx_rus_conf.recovery_method=2 phx_rus_conf.kernel_time=240 phx_rus_conf.android_time=250 mtkboot.sbootstate=on root=/dev/ram bootopt=64S3,32N2,64N2 oplus_bsp_tp_custom.dsi_display0=aa600_p_3_a0025_vdo_panel-synaptics-s3910 touch_panel0=0:s3910:boe ramoops.mem_address=0x48090000 ramoops.mem_size=0xe0000 ramoops.pmsg_size=0x80000 ramoops.console_size=0x40000 stage  count oplusboot.mode=normal oplusboot.serialno=LJHYS8V4WCSKPFUG oplusboot.verifiedbootstate=orange oplusboot.prjname=24825 oplus.avbkeysha256=22471b1bb29669c8fedbc68ab6a701f9bf68cd738a5e46639c9b42b653b30e2e battery_res=0 oplus_uisoc=18997 oplusboot.charger.mode=quickboot oplus_region=151 bootconfig
+-- A/B?
+boot_a
+boot_b
+boot_para
+init_boot_a
+init_boot_b
+vendor_boot_a
+vendor_boot_b
+
+########## DONE ##########

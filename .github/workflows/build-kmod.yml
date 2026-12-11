@@ -1,0 +1,91 @@
+name: build-kmod
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'kernel/**'
+      - '.github/workflows/build-kmod.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+
+    env:
+      KVER: '6.1.157'
+      LOCALVER: '-android14-11-o-gc2dad16af736'
+      TARGET_VERMAGIC: '6.1.157-android14-11-o-gc2dad16af736 SMP preempt mod_unload aarch64'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu python3
+
+      - name: Fetch kernel source (android14-6.1)
+        run: |
+          git clone --depth 1 -b android14-6.1 \
+            https://github.com/aosp-mirror/kernel_common.git kernel-src
+
+      - name: Force KERNELRELEASE to match device
+        run: |
+          cd kernel-src
+          V=$(grep -m1 '^VERSION ='      Makefile | awk '{print $3}')
+          P=$(grep -m1 '^PATCHLEVEL ='   Makefile | awk '{print $3}')
+          S=$(grep -m1 '^SUBLEVEL ='     Makefile | awk '{print $3}')
+          echo "source version: $V.$P.$S"
+          sed -i "s/^SUBLEVEL = .*/SUBLEVEL = 157/" Makefile
+          grep -m1 '^SUBLEVEL =' Makefile
+
+      - name: Prepare tree with device .config
+        run: |
+          cp kernel/configs/plf110-a16.config kernel-src/.config
+          cd kernel-src
+
+          # 1) 关 CRC 校验：不生成 __versions 段，内核 check_version() 直接跳过
+          ./scripts/config --disable MODVERSIONS
+          # 2) 关模块签名：真机 config 里的签名 key 路径在源码树里不存在
+          ./scripts/config --disable MODULE_SIG
+          ./scripts/config --disable MODULE_SIG_ALL
+          ./scripts/config --disable MODULE_SIG_FORCE
+          # 3) 关 LOCALVERSION_AUTO，否则 vermagic 会拼上 git describe
+          ./scripts/config --disable LOCALVERSION_AUTO
+          # 4) 强行对齐 uname -r 的后半段
+          ./scripts/config --set-str LOCALVERSION "$LOCALVER"
+          # 5) 允许 modpost 的未定义符号警告（我们本来就要用未 EXPORT 的符号）
+          ./scripts/config --set-str KBUILD_MODPOST_WARN 1 || true
+
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- modules_prepare -j"$(nproc)"
+
+      - name: Build module
+        run: |
+          make -C kernel-src M="$PWD/kernel" ARCH=arm64 \
+               CROSS_COMPILE=aarch64-linux-gnu- KBUILD_MODPOST_WARN=1 modules
+
+      - name: Verify vermagic
+        run: |
+          python3 tools/fix_vermagic.py --check --expect "$TARGET_VERMAGIC" kernel/*.ko
+          python3 tools/fix_vermagic.py --enforce --expect "$TARGET_VERMAGIC" kernel/*.ko
+          python3 tools/fix_vermagic.py --check --expect "$TARGET_VERMAGIC" kernel/*.ko
+
+      - name: Show module info
+        run: |
+          for f in kernel/*.ko; do
+            echo "=== $f ==="
+            ls -l "$f"
+            strings -a "$f" | grep -E '^(vermagic|name|license|description)=' || true
+            echo "--- undefined symbols ---"
+            aarch64-linux-gnu-nm -u "$f" || true
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ghost-kmod
+          path: kernel/*.ko
+          if-no-files-found: error

@@ -1,0 +1,21 @@
+# kernel build artifacts
+*.ko
+*.o
+*.o.d
+*.mod
+*.mod.c
+*.symvers
+*.order
+.tmp_versions/
+kernel-src/
+modules.order
+Module.symvers
+
+# tooling
+__pycache__/
+*.pyc
+.venv/
+
+# local junk
+.DS_Store
+Thumbs.db
