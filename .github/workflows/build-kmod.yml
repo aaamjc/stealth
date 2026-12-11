@@ -62,6 +62,22 @@ jobs:
           make ARCH=arm64 LLVM=1 olddefconfig
           make ARCH=arm64 LLVM=1 modules_prepare -j"$(nproc)"
 
+      # 自检：确认 Kbuild 里的 obj-m 与磁盘上的 .c 文件名严格对应，
+      # 以及文件没有混进 CRLF（cat -A 会把 \r 显示成 ^M$）。
+      - name: Show module source layout
+        run: |
+          echo "--- kernel/ ---"
+          ls -la kernel/
+          echo "--- Kbuild (cat -A, 检查有没有 ^M) ---"
+          cat -A kernel/Kbuild
+          echo "--- obj-m 声明 ---"
+          grep -n 'obj-m' kernel/Kbuild
+          echo "--- 声明的 .o 是否有对应 .c ---"
+          for o in $(grep -oE '^[[:space:]]*obj-m[[:space:]]*\+=[[:space:]]*[A-Za-z0-9_.-]+' kernel/Kbuild | awk -F'=' '{print $2}' | tr -d ' '); do
+            c="${o%.o}.c"
+            if [ -f "kernel/$c" ]; then echo "OK   $o <- kernel/$c"; else echo "MISS $o <- kernel/$c 不存在"; fi
+          done
+
       - name: Build module
         run: |
           make -C kernel-src M="$PWD/kernel" ARCH=arm64 LLVM=1 \
