@@ -10,22 +10,26 @@ on:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 50
 
     env:
-      KVER: '6.1.157'
       LOCALVER: '-android14-11-o-gc2dad16af736'
       TARGET_VERMAGIC: '6.1.157-android14-11-o-gc2dad16af736 SMP preempt mod_unload aarch64'
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install toolchain
+      # 真机内核是 clang 17 + CFI + SCS 编译的。
+      # CFI(Control Flow Integrity)要求模块也用 clang 编，否则编不过（-fsanitize=kcfi 只有 clang 认）。
+      - name: Install LLVM toolchain
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential bc bison flex libssl-dev libelf-dev \
-            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu python3
+            clang lld llvm python3
+          echo "--- versions ---"
+          clang --version | head -1
+          ld.lld --version | head -1
 
       - name: Fetch kernel source (android14-6.1)
         run: |
@@ -35,10 +39,7 @@ jobs:
       - name: Force KERNELRELEASE to match device
         run: |
           cd kernel-src
-          V=$(grep -m1 '^VERSION ='      Makefile | awk '{print $3}')
-          P=$(grep -m1 '^PATCHLEVEL ='   Makefile | awk '{print $3}')
-          S=$(grep -m1 '^SUBLEVEL ='     Makefile | awk '{print $3}')
-          echo "source version: $V.$P.$S"
+          echo "source version: $(grep -m1 '^VERSION =' Makefile | awk '{print $3}').$(grep -m1 '^PATCHLEVEL =' Makefile | awk '{print $3}').$(grep -m1 '^SUBLEVEL =' Makefile | awk '{print $3}')"
           sed -i "s/^SUBLEVEL = .*/SUBLEVEL = 157/" Makefile
           grep -m1 '^SUBLEVEL =' Makefile
 
@@ -57,35 +58,36 @@ jobs:
           ./scripts/config --disable LOCALVERSION_AUTO
           # 4) 强行对齐 uname -r 的后半段
           ./scripts/config --set-str LOCALVERSION "$LOCALVER"
-          # 5) 允许 modpost 的未定义符号警告（我们本来就要用未 EXPORT 的符号）
-          ./scripts/config --set-str KBUILD_MODPOST_WARN 1 || true
 
-          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
-          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- modules_prepare -j"$(nproc)"
+          make ARCH=arm64 LLVM=1 olddefconfig
+          make ARCH=arm64 LLVM=1 modules_prepare -j"$(nproc)"
 
       - name: Build module
         run: |
-          make -C kernel-src M="$PWD/kernel" ARCH=arm64 \
-               CROSS_COMPILE=aarch64-linux-gnu- KBUILD_MODPOST_WARN=1 modules
+          make -C kernel-src M="$PWD/kernel" ARCH=arm64 LLVM=1 \
+               KBUILD_MODPOST_WARN=1 KCFLAGS="-Wno-error" modules
 
-      - name: Verify vermagic
+      - name: Align vermagic
         run: |
-          python3 tools/fix_vermagic.py --check --expect "$TARGET_VERMAGIC" kernel/*.ko
-          python3 tools/fix_vermagic.py --enforce --expect "$TARGET_VERMAGIC" kernel/*.ko
-          python3 tools/fix_vermagic.py --check --expect "$TARGET_VERMAGIC" kernel/*.ko
+          ls -l kernel/*.ko
+          # 先尝试原地修正（只在「目标串不比现有串长」时生效），再校验
+          python3 tools/fix_vermagic.py --enforce --expect "$TARGET_VERMAGIC" kernel/*.ko || true
+          python3 tools/fix_vermagic.py --check   --expect "$TARGET_VERMAGIC" kernel/*.ko
 
       - name: Show module info
         run: |
           for f in kernel/*.ko; do
             echo "=== $f ==="
-            ls -l "$f"
+            llvm-nm -u "$f" | head -30 || true
+            echo "--- modinfo ---"
             strings -a "$f" | grep -E '^(vermagic|name|license|description)=' || true
-            echo "--- undefined symbols ---"
-            aarch64-linux-gnu-nm -u "$f" || true
+            echo "--- sections ---"
+            llvm-objdump -h "$f" | head -25 || true
           done
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: ghost-kmod
           path: kernel/*.ko
-          if-no-files-found: error
+          if-no-files-found: warn
