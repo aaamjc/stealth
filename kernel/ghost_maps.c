@@ -7,11 +7,13 @@
 //   导出符号虽然还在 kallsyms 里，但函数体已经被内联进调用者，那个地址上的
 //   out-of-line 副本永远不会被执行。
 //   seq_read 不一样：它通过 file->f_op->read 间接调用，LTO 内联不到，是可靠挂点。
-//   两个都挂、分别计数，一次就能确认哪个有效。
 //
-// 为什么用 kretprobe 而不是 kprobe：
+// 为什么每个 probe 一套 handler：
+//   struct kretprobe_instance 的字段在不同内核分支上不一致（没有 rp 成员），
+//   所以不靠「从 ri 反查是哪个 probe」，而是让 handler 函数本身携带索引。
+//
+// 为什么用 kretprobe：
 //   改 buffer 需要知道"实际读了多少字节"，那是返回值，只有返回点才拿得到。
-//   P1b 只需在同一个 return_handler 里补一段 memmove。
 
 #include <linux/module.h>
 #include <linux/kernel.h>
@@ -59,21 +61,10 @@ static bool ghost_is_maps_file(struct file *file)
 	return name && strcmp(name, "maps") == 0;
 }
 
-static int ghost_probe_index(struct kretprobe_instance *ri)
-{
-	int i;
-
-	for (i = 0; i < ghost_nprobes; i++) {
-		if (ri->rp == &ghost_krps[i])
-			return i;
-	}
-	return -1;
-}
-
-static int ghost_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
+static int ghost_entry_common(struct kretprobe_instance *ri, struct pt_regs *regs,
+			      int idx)
 {
 	struct ghost_read_args *args = (struct ghost_read_args *)ri->data;
-	int idx = ghost_probe_index(ri);
 
 	args->file = (struct file *)regs->regs[0];
 	args->buf = (char __user *)regs->regs[1];
@@ -81,38 +72,53 @@ static int ghost_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 	args->pos = (loff_t *)regs->regs[3];
 	args->is_maps = ghost_is_maps_file(args->file);
 
-	if (idx >= 0)
-		atomic64_inc(&ghost_hits[idx]);
-
+	atomic64_inc(&ghost_hits[idx]);
 	return 0;	/* 0 = 继续执行原函数 */
 }
 
-static int ghost_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
+static int ghost_ret_common(struct kretprobe_instance *ri, struct pt_regs *regs,
+			    int idx)
 {
 	struct ghost_read_args *args = (struct ghost_read_args *)ri->data;
 	long ret = (long)regs->regs[0];
-	int idx = ghost_probe_index(ri);
 
 	if (!args->is_maps || ret <= 0)
 		return 0;
 
-	if (idx >= 0)
-		atomic64_inc(&ghost_maps_hits[idx]);
+	atomic64_inc(&ghost_maps_hits[idx]);
 
 	/* P1a 只汇报。P1b 在这里做 memmove + VmRSS 校正。 */
 	pr_info(GHOST_TAG ": [%s] maps read by %s(%d) count=%zu ret=%ld\n",
-		idx >= 0 ? ghost_probe_names[idx] : "?",
-		current->comm, current->pid, args->count, ret);
+		ghost_probe_names[idx], current->comm, current->pid,
+		args->count, ret);
 
 	return 0;
 }
 
-static void ghost_setup_probe(int i, const char *sym)
+/* 每个 probe 一对独立 handler，索引编译期固定 */
+#define GHOST_HANDLERS(n)						\
+	static int ghost_entry_##n(struct kretprobe_instance *ri,	\
+				   struct pt_regs *regs)		\
+	{								\
+		return ghost_entry_common(ri, regs, n);			\
+	}								\
+	static int ghost_ret_##n(struct kretprobe_instance *ri,		\
+				 struct pt_regs *regs)			\
+	{								\
+		return ghost_ret_common(ri, regs, n);			\
+	}
+
+GHOST_HANDLERS(0)
+GHOST_HANDLERS(1)
+
+static void ghost_setup_probe(int i, const char *sym,
+			      kretprobe_entry_handler_t entry,
+			      kretprobe_handler_t ret)
 {
 	memset(&ghost_krps[i], 0, sizeof(ghost_krps[i]));
 	ghost_krps[i].kp.symbol_name = sym;
-	ghost_krps[i].entry_handler = ghost_entry;
-	ghost_krps[i].handler = ghost_ret;
+	ghost_krps[i].entry_handler = entry;
+	ghost_krps[i].handler = ret;
 	ghost_krps[i].data_size = sizeof(struct ghost_read_args);
 	ghost_krps[i].maxactive = 64;
 	ghost_probe_names[i] = sym;
@@ -125,8 +131,8 @@ static int __init ghost_maps_init(void)
 	pr_info(GHOST_TAG ": ==== loaded ====\n");
 
 	ghost_nprobes = 2;
-	ghost_setup_probe(0, "seq_read");
-	ghost_setup_probe(1, "vfs_read");
+	ghost_setup_probe(0, "seq_read", ghost_entry_0, ghost_ret_0);
+	ghost_setup_probe(1, "vfs_read", ghost_entry_1, ghost_ret_1);
 
 	for (i = 0; i < ghost_nprobes; i++) {
 		err = register_kretprobe(&ghost_krps[i]);
@@ -169,4 +175,4 @@ module_exit(ghost_maps_exit);
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("ghost P1a: detect /proc/<pid>/maps reads (multi kretprobe)");
 MODULE_AUTHOR("ghost");
-MODULE_VERSION("0.1.1");
+MODULE_VERSION("0.1.2");
