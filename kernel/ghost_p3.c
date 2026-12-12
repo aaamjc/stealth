@@ -1,25 +1,26 @@
 // ghost/kernel/ghost_p3.c —— P3 阶段1：内核 syscall 代理
 //
-// P1/P2 的能力：
-//   P1  内核改 /proc/<pid>/maps 的输出（kretprobe seq_read）
-//   P2  在目标进程里 mmap + 写入 + 读回 + 写穿只读代码段
+// 隐蔽性最高的一层：目标进程一个字节都不动。
+//   maps 零新段 / 代码段 CRC 不变 / ArtMethod 不碰 / 无 ptrace / 无新线程 fd
 //
-// 本步验证「内核直接改 syscall 行为」—— 目标进程一个字节都不动。
-// 隐蔽性最高的一层：maps 零新段、代码段 CRC 不变、ArtMethod 不碰、
-// 不用 ptrace、不建线程、不开 fd。
+// ★ 本项目已趟平的两类符号获取方式，必须区分清楚：
 //
-// ★ 为什么所有内核函数都走 kallsyms 而不是直接引用：
-//   set_memory_rw / set_memory_ro 在 kallsyms 里看得见，但**没有 EXPORT_SYMBOL**。
-//   直接引用编译能过，insmod 时会报 "Unknown symbol set_memory_rw (err -2)"。
-//   这是一个很容易踩的坑：符号存在 ≠ 模块能链接。
-//   统一改成 register_kprobe 取地址 + 函数指针调用，就绕开了导出限制。
+//   (1) 函数符号   -> register_kprobe(&kp) 后读 kp.addr
+//   (2) 数据符号   -> register_kprobe 会失败！
+//       因为 register_kprobe 内部有 check_kprobe_address_safe()，
+//       要求 kernel_text_address(addr) 为真。sys_call_table 是数据数组，
+//       不是代码段，所以直接报 -EINVAL，kp.addr 拿不到。
+//       正确做法：先用 (1) 拿到 kallsyms_lookup_name 的地址，再用它查数据符号。
+//
+//   另外 set_memory_rw / set_memory_ro 没有 EXPORT_SYMBOL，模块不能直接链接，
+//   也必须走 kallsyms。
 //
 // ★ 为什么先拿 finit_module 做验证：
 //   这个 syscall 只有 insmod 会调。hook 它让它返回 -EPERM，就能用
 //   「再 insmod 一个模块应该失败」验证 hook 生效，且绝不波及系统其它部分。
 //
 // 用法：insmod ghost_p3.ko
-// 验证：再 insmod 任何模块 -> -EPERM，dmesg 里有拦截记录
+// 验证：再 insmod 任何模块 -> -EPERM
 // 恢复：rmmod ghost_p3
 
 #include <linux/module.h>
@@ -35,14 +36,17 @@
 
 typedef long (*syscall_fn_t)(const struct pt_regs *regs);
 typedef int (*fn_set_memory)(unsigned long addr, int numpages);
+typedef unsigned long (*fn_kallsyms_lookup_name)(const char *name);
 
 static unsigned long *p_sys_call_table;
 static syscall_fn_t orig_finit_module;
 static fn_set_memory f_set_memory_rw;
 static fn_set_memory f_set_memory_ro;
+static fn_kallsyms_lookup_name kln;
 static int hooked;
 
-static void *ghost_lookup(const char *name)
+/* 取「函数」符号：register_kprobe 只接受代码地址 */
+static void *ghost_lookup_func(const char *name)
 {
 	struct kprobe kp = {
 		.symbol_name = name,
@@ -54,6 +58,14 @@ static void *ghost_lookup(const char *name)
 		unregister_kprobe(&kp);
 	}
 	return (void *)addr;
+}
+
+/* 取「数据」符号：必须借 kallsyms_lookup_name */
+static void *ghost_lookup_data(const char *name)
+{
+	if (!kln)
+		return NULL;
+	return (void *)kln(name);
 }
 
 /* 我们的 handler：只拦 finit_module */
@@ -85,9 +97,18 @@ static int __init ghost_p3_init(void)
 
 	pr_info(GHOST_TAG ": ==== loaded ====\n");
 
-	p_sys_call_table = (unsigned long *)ghost_lookup("sys_call_table");
-	f_set_memory_rw = (fn_set_memory)ghost_lookup("set_memory_rw");
-	f_set_memory_ro = (fn_set_memory)ghost_lookup("set_memory_ro");
+	/* 第一步：拿 kallsyms_lookup_name（函数，可以 kprobe） */
+	kln = (fn_kallsyms_lookup_name)ghost_lookup_func("kallsyms_lookup_name");
+	if (!kln) {
+		pr_err(GHOST_TAG ": 拿不到 kallsyms_lookup_name，无法继续\n");
+		return 0;
+	}
+	pr_info(GHOST_TAG ": kallsyms_lookup_name = %px\n", (void *)kln);
+
+	/* 第二步：用它查数据符号和未导出函数 */
+	p_sys_call_table = (unsigned long *)ghost_lookup_data("sys_call_table");
+	f_set_memory_rw = (fn_set_memory)ghost_lookup_data("set_memory_rw");
+	f_set_memory_ro = (fn_set_memory)ghost_lookup_data("set_memory_ro");
 
 	if (!p_sys_call_table) {
 		pr_err(GHOST_TAG ": 找不到 sys_call_table\n");
@@ -157,4 +178,4 @@ module_exit(ghost_p3_exit);
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("ghost P3-1: kernel syscall proxy via sys_call_table");
 MODULE_AUTHOR("ghost");
-MODULE_VERSION("0.1.1");
+MODULE_VERSION("0.1.2");
