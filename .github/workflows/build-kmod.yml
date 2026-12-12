@@ -177,6 +177,29 @@ jobs:
           llvm-objdump -d --disassemble-symbols=mod_sysfs_setup \
             kernel-src/kernel/module/main.o 2>/dev/null | head -160 || echo "(反汇编失败)"
 
+      # ★ 核心修复：按真机 BTF 重建 .gnu.linkonce.this_module 段
+      #
+      #   外部模块的 this_module 段是编译期按 struct module 布局生成的。
+      #   真机 1088 字节（exit@984），aosp-mirror 源码编出来 1024（exit@968）。
+      #   差 64 字节 → 内核按自己布局读写会越界/读错偏移 →
+      #   mod_sysfs_setup 里 blr 跳进机器码 → panic 重启。
+      #
+      #   这里直接用 kernel/btf/vmlinux.btf（从真机 /sys/kernel/btf/vmlinux 导出）
+      #   里的权威偏移重建段，并同步修正 .rela 的 r_offset。
+      - name: Fix this_module layout to match device
+        run: |
+          for f in kernel/*.ko; do
+            echo "--- $f ---"
+            python3 tools/rebuild_this_module.py "$f" "${f}.fixed" kernel/btf/vmlinux.btf
+            mv "${f}.fixed" "$f"
+          done
+          echo ""
+          echo "=== 校验（this_module 必须是 0x440 = 1088）==="
+          for f in kernel/*.ko; do
+            llvm-readelf -S "$f" | grep -E '__versions|this_module'
+            llvm-readelf -r "$f" | grep -A3 'rela.gnu.linkonce.this_module' || true
+          done
+
       - name: Align vermagic
         run: |
           ls -l kernel/*.ko
