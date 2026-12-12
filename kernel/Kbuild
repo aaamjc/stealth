@@ -1,14 +1,5 @@
-# ghost/kernel/Kbuild
-#
-# 内核构建系统读这个文件（优先级高于同目录的 Makefile）。
-# 只放构建声明，不要放 all: / clean: 之类目标 —— 那些会覆盖 kbuild 自己的
-# 目标链，导致 "No rule to make target 'xxx.o'"。
-#
-# 本机构建：
-#   make -C ../kernel-src M=$PWD ARCH=arm64 LLVM=1 modules
-# CI 构建：见 .github/workflows/build-kmod.yml
-
 obj-m += ghost_hello.o
 obj-m += ghost_min.o
 obj-m += ghost_maps.o
 obj-m += ghost_p2.o
+obj-m += ghost_p2b.o
