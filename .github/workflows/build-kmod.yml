@@ -127,6 +127,29 @@ jobs:
             llvm-readelf -p .modinfo "$f" | grep -o 'vermagic=[^\[]*' | head -1
           done
 
+      # 关键诊断：olddefconfig 会悄悄改掉真机 config 里的项。
+      # struct module 的字段受一堆 #ifdef CONFIG_* 控制，少一个字段，
+      # 后面所有偏移就整体错位 —— 加载时内核会读到垃圾指针。
+      # 这里把差异全打出来，一次定位。
+      - name: Diff effective config vs device config
+        run: |
+          echo "=== 真机 config 与编译后 .config 的差异（只看被改动/删除的） ==="
+          diff <(grep -E '^CONFIG_' kernel/configs/plf110-a16.config | sort) \
+               <(grep -E '^CONFIG_' kernel-src/.config        | sort) \
+            | grep -E '^[<>]' | head -80 || echo "(无差异)"
+          echo ""
+          echo "=== 与 struct module 直接相关的项 ==="
+          for k in KUNIT KUNIT_DEBUGFS TRACEPOINTS EVENT_TRACING FTRACE TRACING \
+                   TREE_SRCU BPF_EVENTS DEBUG_INFO_BTF DEBUG_INFO_BTF_MODULES \
+                   JUMP_LABEL KPROBES KALLSYMS MODULE_SIG MODULE_UNLOAD \
+                   ARCH_WANTS_MODULES_DATA_IN_VMALLOC; do
+            for f in kernel/configs/plf110-a16.config kernel-src/.config; do
+              v=$(grep -E "^CONFIG_${k}=" "$f" | head -1)
+              [ -z "$v" ] && v="(not set)"
+              printf "  %-45s %s\n" "$(basename $f):$k" "$v"
+            done
+          done
+
       - name: Show struct module layout
         run: |
           echo "=== struct module 布局指纹（数组大小 = 偏移量） ==="
