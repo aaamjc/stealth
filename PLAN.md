@@ -114,10 +114,11 @@ P2 起才碰"往别人进程里放代码"，风险陡增。
 
 | 步骤 | 内容 | 状态 |
 |---|---|---|
-| **P0-1** | 推到 GitHub，CI 编出 `ghost_hello.ko`（vermagic 对齐） | ⏳ 待执行 |
-| **P0-2** | 下载 artifact → `insmod` 成功 → `dmesg` 看到 4 行探针输出 | ⏳ |
-| P1-1 | kprobe `vfs_read` 观测 `/proc/self/maps` 读取 | ⏳ |
-| P1-2 | 改写输出：删行 + status 数值校正 | ⏳ |
+| **P0** | **模块加载 / 符号解析全通** | ✅ **完成** |
+| &nbsp;&nbsp;P0-1 | 推到 GitHub，CI 编出 `.ko` | ✅ |
+| &nbsp;&nbsp;P0-2 | `insmod` 成功、`dmesg` 9 个符号全 OK、`rmmod` 干净 | ✅ |
+| **P1a** | kprobe 识别「目标进程正在读 /proc/self/maps」 | ⏳ 下一步 |
+| P1b | 改写 maps 输出：删行 + status 数值校正 | ⏳ |
 | P2-1 | workqueue 向目标 mm `vm_mmap` 写 canary | ⏳ |
 | P2-2 | kprobe `setresuid` 改 pt_regs 跳转 | ⏳ |
 | P3-1 | ArtMethod 偏移运行期标定 | ⏳ |
@@ -127,14 +128,69 @@ P2 起才碰"往别人进程里放代码"，风险陡增。
 | P6-1 | 13 项探针全绿 | ⏳ |
 | P6-2 | 微信/QQ 实跑 24h | ⏳ |
 
+### P0 实测结果（2026-12-12）
+
+```
+ghost_hello: ==== loaded ====
+ghost_hello: sizeof(struct module) = 1024
+ghost_hello: sym kallsyms_lookup_name    = ffffffeeb89d9520 OK
+ghost_hello: sym __arm64_sys_setresuid   = ffffffeeb8aeec80 OK
+ghost_hello: sym __arm64_sys_setresgid   = ffffffeeb8aeee80 OK
+ghost_hello: sym kthread_use_mm          = ffffffeeb8a73760 OK
+ghost_hello: sym vm_mmap                 = ffffffeeb878dcb0 OK
+ghost_hello: sym access_process_vm       = ffffffeeb88a0f5c OK
+ghost_hello: sym vfs_read                = ffffffeeb8807cec OK
+ghost_hello: sym seq_read                = ffffffeeb8624b14 OK
+ghost_hello: sym register_kprobe         = ffffffeeb89d33d8 OK
+ghost_hello: ==== done ====
+ghost_hello: unloaded
+```
+
+P1–P3 需要的每个内核接口都已确认可用。
+
+---
+
+## 4.1 P0 踩过的 8 个坑（一次性，已全部固化进 CI）
+
+Android 内核加载外部模块有一串隐藏关卡，报错基本不告诉你真实原因。
+
+| # | 报错 | 真实原因 | 解法 |
+|---|---|---|---|
+| 1 | `No rule to make target 'xxx.o'` | `obj-m += ghost_hello.o` 但源文件叫 `hello.c` | 改名对齐 |
+| 2 | 同上 | `Makefile` 里的 `all:` 覆盖了 kbuild 目标链 | 改用 `Kbuild`，只放 `obj-m` |
+| 3 | `use of undeclared identifier 'VERMAGIC_STRING'` | `linux/vermagic.h` 有 `#ifndef MODULE #error` 守卫 | 外部模块拿不到，改用 `UTS_RELEASE` |
+| 4 | `insmod: Exec format error` | vermagic 多了 ` aarch64`（arm64 的 `MODULE_ARCH_VERMAGIC` 实际为空） | 对齐字符串 |
+| 5 | 同上，**内核一个字都不打** | 缺 `__versions` 段 → `check_version()` 走 `try_to_force_load()`，而真机 `CONFIG_MODULE_FORCE_LOAD` 未开 → 静默 `-ENOEXEC` | 提供 `__versions` 段 |
+| 6 | 同上 | 段名是 `__versions`（双下划线），不是 `.versions` | 改段名 |
+| 7 | 同上 + 内核终于 `pr_err` | `index.vers != 0` 后 `same_magic()` 只比第一个空格之后的部分，而我们的 vermagic 缺 `modversions` | 编译时保留 `CONFIG_MODVERSIONS=y` |
+| 8 | **内核 panic → 手机重启（花屏）** | `.gnu.linkonce.this_module` 段按源码布局生成 = 1024 字节，真机 `sizeof(struct module)` = 1088，`exit` 偏移 968 vs 984 → 内核越界/读错 → `mod_sysfs_setup+0x218` 的 `blr x8` 跳进机器码 | 用真机 BTF 偏移重建段 + 修正 `.rela` 的 `r_offset` |
+
+### 第 5、7、8 关是怎么定位的
+
+- **第 5 关**：dmesg 完全为空，说明走了不打日志的路径。查内核源码 `kernel/module/main.c`，12 处 `-ENOEXEC` 里只有 2 处静默，其一就是 `try_to_force_load()` 的 `#else` 分支。
+- **第 7 关**：用 `kprobe_events` 跟踪 `check_version` / `try_to_force_load` / `load_module` 的返回值，确认走了 force_load 路径；修好后内核用 `pr_err` 直接把目标 vermagic 打了出来。
+- **第 8 关**：三次 panic 的 PC 完全相同。从 `/sys/kernel/btf/vmlinux` 解析出真机 `struct module` = 1088 字节 / 70 字段，与编译产物（1024）对比定位到 64 字节差异；再用 BTF 偏移重建段解决。
+
+### 沉淀下来的工具
+
+| 文件 | 作用 |
+|---|---|
+| `kernel/btf/vmlinux.btf` | 真机 BTF（5.6MB），所有内核结构体布局的唯一真相来源 |
+| `tools/btf_struct.py` | 从 BTF 读任意 struct 的字段偏移：`python btf_struct.py vmlinux.btf module` |
+| `tools/rebuild_this_module.py` | 按 BTF 重建 `.gnu.linkonce.this_module` 段并修正重定位 |
+| `tools/patch_modinfo.py` | 修 `.modinfo` 里的 vermagic 字符串 |
+| `tools/fix_vermagic.py` | vermagic 校验 / 等长原位改写 |
+| `tools/deploy_and_test.ps1` | 一条命令完成推送 + insmod + 收集 dmesg |
+| `tools/trace_sysfs.sh` | 用 `trace_pipe` 落盘 kprobe 记录，能撑过 panic |
+
+**结论**：以后任何新的内核模块，编译产物开箱即可 `insmod`，这一整套坑不用再踩第二遍。
+
 ### 为什么 P0 走 CI 而不是本地 WSL
 
-本地 WSL 需要从 Microsoft 下载发行版（`aka.ms`），在你的网络环境下大概率不通，
+本地 WSL 需要从 Microsoft 下载发行版（`aka.ms`），在目标网络环境下大概率不通，
 且内核构建还要额外装 `build-essential / bc / bison / flex / libssl-dev / libelf-dev`
 （来自 Ubuntu 源）。GitHub Actions 的 `ubuntu-24.04` runner 一次全解决，
 而且内核源码本来就要从 GitHub 拉 —— 唯一的通道正好用得上。
-
-代价：每次迭代 5–10 分钟。P0 之后如果迭代变频繁，再考虑本地 WSL2。
 
 ---
 
