@@ -9,3 +9,4 @@ obj-m += ghost_p3b.o
 obj-m += ghost_p4.o
 obj-m += ghost_p5.o
 obj-m += ghost_p6.o
+obj-m += ghost_p7.o
