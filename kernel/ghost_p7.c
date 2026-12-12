@@ -53,7 +53,11 @@ typedef void (*fn_unuse_mm)(struct mm_struct *mm);
 typedef unsigned long (*fn_vm_mmap)(struct file *file, unsigned long addr,
 				    unsigned long len, unsigned long prot,
 				    unsigned long flag, unsigned long offset);
-typedef unsigned long (*fn_vm_munmap)(unsigned long addr, size_t len);
+// ★ vm_munmap 返回 int，不是 unsigned long。
+//   写错会被 ARM64 的 CFI 拦下，直接 Oops（实测
+//   "CFI failure at ghost_unmap_fn (target: vm_munmap+0x0/0x20)"）。
+//   凡是通过 kallsyms 取的函数指针，typedef 必须和内核签名逐字一致。
+typedef int (*fn_vm_munmap)(unsigned long addr, size_t len);
 typedef struct file *(*fn_filp_open)(const char *filename, int flags,
 				     umode_t mode);
 typedef void (*fn_fput)(struct file *file);
