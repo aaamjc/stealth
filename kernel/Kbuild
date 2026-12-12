@@ -9,3 +9,4 @@
 # CI 构建：见 .github/workflows/build-kmod.yml
 
 obj-m += ghost_hello.o
+obj-m += ghost_min.o

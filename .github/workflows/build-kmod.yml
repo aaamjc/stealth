@@ -168,6 +168,15 @@ jobs:
             echo "  $v"
           done
 
+      # 崩溃点固定在 mod_sysfs_setup+0x218。反汇编出来看那附近在做什么间接调用，
+      # 才能确定内核到底在读 struct module 的哪个字段。
+      - name: Disassemble mod_sysfs_setup
+        run: |
+          make -C kernel-src kernel/module/main.o ARCH=arm64 LLVM=1 -j"$(nproc)" 2>&1 | tail -3
+          echo "=== mod_sysfs_setup (+0x218 是崩溃点) ==="
+          llvm-objdump -d --disassemble-symbols=mod_sysfs_setup \
+            kernel-src/kernel/module/main.o 2>/dev/null | head -160 || echo "(反汇编失败)"
+
       - name: Align vermagic
         run: |
           ls -l kernel/*.ko
