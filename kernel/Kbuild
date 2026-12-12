@@ -11,3 +11,4 @@
 obj-m += ghost_hello.o
 obj-m += ghost_min.o
 obj-m += ghost_maps.o
+obj-m += ghost_p2.o
