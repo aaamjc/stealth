@@ -162,6 +162,14 @@ static int __init ghost_p5_init(void)
 		ep_size[ep_count++] = ep4_size;
 	}
 	pr_info(GHOST_TAG ": ep 区间 %d 段\n", ep_count);
+	{
+		int k;
+
+		for (k = 0; k < ep_count; k++)
+			pr_info(GHOST_TAG ":   ep%d = %px .. %px\n", k + 1,
+				(void *)ep_base[k],
+				(void *)(ep_base[k] + ep_size[k]));
+	}
 
 	kln = (fn_kallsyms_lookup_name)ghost_lookup_func("kallsyms_lookup_name");
 	if (!kln) {
