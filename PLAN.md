@@ -123,12 +123,30 @@ P2 起才碰"往别人进程里放代码"，风险陡增。
 | **P2b** | 跨进程写：workqueue + `kthread_use_mm` + `vm_mmap` + 写入读回 | ✅ **完成** |
 | **P2c-1** | 写穿只读代码段：`FOLL_FORCE` 改写 `r-xp` | ✅ **完成** |
 | **P3** | 内核 syscall 代理：kretprobe 改返回值 | ✅ **完成** |
-| P4-1 | ArtMethod 偏移运行期标定 | ⏳ 下一步 |
-| P4-2 | Java hook 打通（hook `Activity.onCreate`） | ⏳ |
+| **P4-1** | 定位 ART 内存区域（maps 解析，70+ 个 LinearAlloc 页） | ✅ **完成** |
+| **P4-2** | 定位 ArtMethod（LinearAlloc 扫描 + entry_point 代码验证） | ✅ **完成** |
+| **P4-3** | 改写 ArtMethod entry_point（mode=1 写回相同值验证） | ✅ **完成** |
+| P4-4 | 解析 declaring_class / dex_method_index 找出方法名 | ⏳ 下一步 |
+| P4-5 | entry_point 指向 trampoline，验证 Java 层行为改变 | ⏳ |
 | P5-1 | 反 JIT 寄生巡检 | ⏳ |
 | P6-1 | 内核视图过滤（modules / kallsyms / dmesg） | ⏳ |
 | P6-2 | 13 项探针全绿 | ⏳ |
 | P6-3 | 微信/QQ 实跑 24h | ⏳ |
+
+### P4 实测结果（2026-12-12，微信 pid 13921）
+
+| 阶段 | 方法 | 实测 |
+|---|---|---|
+| **P4-1** | `cat /proc/13921/maps` 后由模块解析 | 7538 行；找到 70+ 个 `[anon:dalvik-LinearAlloc]`（每个 2MB）；libart.so r-xp = `0x7a509a9000-0x7a5133c000`；确认 `/memfd:jit-zygote-cache (deleted)` 与 `/memfd:jit-cache (deleted)` 存在 |
+| **P4-2** | 扫 LinearAlloc 找 ArtMethod | 页 `0x7a3d911000` 找到 **55 个候选**；四项验证全中：decl 是压缩引用、flags 是合法 modifier、ep 落在 libart r-xp、**ep 指向真实 ARM64 函数序言**（如 `sub sp,sp,#0x200` + `stp x29,x30,[sp,#0x1f0]`） |
+| **P4-3** | 改写 entry_point（+0x18） | `[2] @0x7a3d953fc0` 原 ep = `0x0000007a50ae0d90`；mode=1 写回相同 8 字节成功；**微信 pid 未变、未崩溃** |
+
+**P4 过程中踩的三个坑**：
+
+1. `kernel_read` 返回 `-22`：它第一行是 `if (!file->f_op->read) return -EINVAL`，而 procfs 走 `read_iter`
+2. `__kernel_read` 也返回 `-22`：它要求 `FMODE_CAN_READ`，procfs 打开时不给 → 改为用户态 dump 到普通文件
+3. `ep1_size` 传成 `0x9953000`（多一个 0，应为 `0x993000`），区间放大 10 倍 → 160 个假候选；修正后收敛到真实候选
+4. `mm_struct` 的成员被 `__randomize_layout` 从 BTF 隐掉，且 6.1 的 VMA 挂 maple tree 而非链表 → 放弃遍历 mm，改读 maps 文本
 
 ### P1–P3 实测结果（2026-12-12，全部在 PLF110 真机验证）
 
