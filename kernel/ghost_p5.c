@@ -232,13 +232,23 @@ static int __init ghost_p5_init(void)
 				if (found <= 8) {
 					unsigned int decl;
 					unsigned int idx;
+					unsigned char code[8];
+					int cn;
 
 					memcpy(&decl, buf + i, 4);
 					memcpy(&idx, buf + i + 8, 4);
+
+					/* 决定性验证：读 entry_point 指向的前 8 字节。
+					 * 是真 ArtMethod 的话，那里应该是合法的 ARM64 指令序言。
+					 */
+					cn = f_apvm(task, (unsigned long)ep, code,
+						    sizeof(code), FOLL_FORCE);
+
 					pr_info(GHOST_TAG ": [%d] @%px decl=%08x flags=%08x "
-						"dex=%u ep=%llx\n",
+						"dex=%u ep=%llx code=%*phN(%d)\n",
 						found, (void *)(scan_addr + off + i),
-						decl, flags, idx, ep);
+						decl, flags, idx, ep,
+						cn > 0 ? cn : 0, code, cn);
 				}
 			}
 		}
