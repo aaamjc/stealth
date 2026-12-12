@@ -3,3 +3,4 @@ obj-m += ghost_min.o
 obj-m += ghost_maps.o
 obj-m += ghost_p2.o
 obj-m += ghost_p2b.o
+obj-m += ghost_p2c.o
