@@ -49,20 +49,24 @@ struct ghost_env g_env = {
 
 // 入口函数。
 //
-// 签名故意做成"接两个指针、返回一个值"，这样内核可以直接调用它验证；
-// 阶段 3 会把它改造成与某个 Java 方法 ABI 兼容的形态。
+// ★ 返回值必须为零。
+//   目标是 MainActivity.checkHookStatus，返回类型是 String（一个对象引用）。
+//   如果这里返回 GHOST_MAGIC 那种整数，调用方会把它当成对象引用去访问，
+//   立刻 SIGSEGV。返回 0 等价于 null，setMessage(null) 只是显示空白，不会崩。
 //
-// 注意：这里绝不能调用 g_env 里的任何指针 —— 阶段 1 它们都是 0。
+//   「原本显示『未检测到 hook』，注入后变成空白」—— 这就是可见的生效证据，
+//   而且比让 app 崩掉更能说明问题：代码被替换了，但系统没被搞坏。
+//
+//   注意 a0/a1 的运算保留着：编译器看到纯 return 0 会把整个函数折叠成
+//   两条指令，那样就不好从反汇编里确认注入的确实是我们的代码了。
 __attribute__((visibility("default"), noinline))
 uint64_t ghost_entry(void* a0, void* a1)
 {
-    // 制造一点可观测的运算，防止编译器把整个函数优化成一条 return 常量，
-    // 那样就没法确认"真的执行了注入的指令"而不是读了别的东西。
-    uint64_t k = (uint64_t)(uintptr_t)a0;
+    volatile uint64_t k = (uint64_t)(uintptr_t)a0;
     k ^= ((uint64_t)(uintptr_t)a1) << 7;
-    k &= 0xFFFFFFFFULL;
+    (void)k;
 
-    return GHOST_MAGIC ^ (k & 0xF);
+    return 0;   // null String
 }
 
 // 让链接器不要把这个符号优化掉
