@@ -117,16 +117,31 @@ P2 起才碰"往别人进程里放代码"，风险陡增。
 | **P0** | **模块加载 / 符号解析全通** | ✅ **完成** |
 | &nbsp;&nbsp;P0-1 | 推到 GitHub，CI 编出 `.ko` | ✅ |
 | &nbsp;&nbsp;P0-2 | `insmod` 成功、`dmesg` 9 个符号全 OK、`rmmod` 干净 | ✅ |
-| **P1a** | kprobe 识别「目标进程正在读 /proc/self/maps」 | ⏳ 下一步 |
-| P1b | 改写 maps 输出：删行 + status 数值校正 | ⏳ |
-| P2-1 | workqueue 向目标 mm `vm_mmap` 写 canary | ⏳ |
-| P2-2 | kprobe `setresuid` 改 pt_regs 跳转 | ⏳ |
-| P3-1 | ArtMethod 偏移运行期标定 | ⏳ |
-| P3-2 | Java hook 打通（hook `Activity.onCreate`） | ⏳ |
-| P4-1 | 反 JIT 寄生巡检 | ⏳ |
-| P5-1 | 内核视图过滤（modules / kallsyms / dmesg） | ⏳ |
-| P6-1 | 13 项探针全绿 | ⏳ |
-| P6-2 | 微信/QQ 实跑 24h | ⏳ |
+| **P1a** | kprobe 识别「目标进程正在读 /proc/self/maps」 | ✅ **完成** |
+| **P1b** | 改写 maps 输出（等长替换，零副作用） | ✅ **完成** |
+| **P2a** | 跨进程读：`access_process_vm` 读目标 text 段 | ✅ **完成** |
+| **P2b** | 跨进程写：workqueue + `kthread_use_mm` + `vm_mmap` + 写入读回 | ✅ **完成** |
+| **P2c-1** | 写穿只读代码段：`FOLL_FORCE` 改写 `r-xp` | ✅ **完成** |
+| **P3** | 内核 syscall 代理：kretprobe 改返回值 | ✅ **完成** |
+| P4-1 | ArtMethod 偏移运行期标定 | ⏳ 下一步 |
+| P4-2 | Java hook 打通（hook `Activity.onCreate`） | ⏳ |
+| P5-1 | 反 JIT 寄生巡检 | ⏳ |
+| P6-1 | 内核视图过滤（modules / kallsyms / dmesg） | ⏳ |
+| P6-2 | 13 项探针全绿 | ⏳ |
+| P6-3 | 微信/QQ 实跑 24h | ⏳ |
+
+### P1–P3 实测结果（2026-12-12，全部在 PLF110 真机验证）
+
+| 阶段 | 验证方式 | 实测输出 |
+|---|---|---|
+| **P1a** | kretprobe 挂 `seq_read`，`cat /proc/self/maps` | `total=7573 maps=18`；`vfs_read` 命中 **0** 次（证实 LTO 内联） |
+| **P1b** | `insmod target=libc.so` 后读 maps | `libc.so` 从 **4 次变 0 次**，空行 0→4，卸载后完全恢复 |
+| **P2a** | 读微信 `mm->start_code` | `9f2403d5 1d0080d2 1e0080d2 e0030091` = `bti`/`mov x29,#0`/`mov x30,#0`/`mov x0,sp` |
+| **P2b** | 在微信里 mmap 一页并写入 | `vm_mmap(RW)=0x7394b6e000`，写入 14 字节，读回一致，unmap 干净 |
+| **P2c-1** | 读 text 16 字节，写回相同 16 字节 | 写入成功且内容未变 → `FOLL_FORCE` 能写穿 `r-xp` |
+| **P3** | kretprobe 挂 `__arm64_sys_finit_module` | `insmod` 被拒 `-EPERM`（原返回值 0 被改写），卸载后恢复 |
+
+**关键副作用记录**：全程目标进程（微信）未崩溃、pid 未变、系统未重启（除第一次 `this_module` 段大小 bug 导致的三次 panic，已修复）。
 
 ### P0 实测结果（2026-12-12）
 
@@ -182,6 +197,23 @@ Android 内核加载外部模块有一串隐藏关卡，报错基本不告诉你
 | `tools/fix_vermagic.py` | vermagic 校验 / 等长原位改写 |
 | `tools/deploy_and_test.ps1` | 一条命令完成推送 + insmod + 收集 dmesg |
 | `tools/trace_sysfs.sh` | 用 `trace_pipe` 落盘 kprobe 记录，能撑过 panic |
+| `tools/check_syms.sh` / `check_p2syms.sh` / `check_p3.sh` | 上机前批量查符号是否存在 |
+| `tools/find_traced.sh` | 扫 `/proc/*/maps` 找出被注入的进程 |
+
+### 内核模块开发的五个必踩坑（P0–P3 全部实测）
+
+| # | 坑 | 症状 | 解法 |
+|---|---|---|---|
+| 1 | 符号未导出 | `Unknown symbol xxx (err -2)` | kprobe 取址 + 函数指针调用 |
+| 2 | 符号被 LTO 内联 | 地址有效但永远不会被调用（`vfs_read` 命中 0 次） | 换成通过函数指针间接调用的函数（`seq_read`） |
+| 3 | 结构体布局不一致 | `this_module` 1024 vs 真机 1088 → `blr` 跳进机器码 → panic | 用 BTF 偏移重建段 + 修正 `.rela` 的 `r_offset` |
+| 4 | 内核线程上下文要求 | `kthread_use_mm` 要求 `PF_KTHREAD` | 把工作丢进 `system_wq` 的 worker |
+| 5 | 数据符号不能 kprobe | `找不到 sys_call_table` | 先 kprobe 取 `kallsyms_lookup_name`，再用它查数据符号 |
+
+另外两条 Android 特有约束：
+
+- **`PROT_EXEC` 被 SELinux `execmem` 拒绝**（`vm_mmap` 返回 `-EACCES`，RW 可以 RWX 不行）→ 不注入 shellcode，改走「改数据 / 改 syscall 返回值」
+- **`set_memory_rw` 改不了内核镜像的 rodata**（arm64 的 `change_memory_common()` 要求 `find_vm_area()` 成功，直接映射区查不到 vm_area，返回 `-EINVAL`）→ 不碰 `sys_call_table`，改用 kretprobe 挂 syscall handler
 
 **结论**：以后任何新的内核模块，编译产物开箱即可 `insmod`，这一整套坑不用再踩第二遍。
 
