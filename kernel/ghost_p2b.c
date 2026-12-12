@@ -88,11 +88,30 @@ static void *ghost_lookup(const char *name)
 static void ghost_map_fn(struct work_struct *work)
 {
 	unsigned long addr;
+	struct mm_struct *before = current->mm;
+
+	pr_info(GHOST_TAG ": worker before use_mm: current->mm=%px  PF_KTHREAD=%d\n",
+		before, !!(current->flags & PF_KTHREAD));
 
 	f_use_mm(gw_mm);
+
+	pr_info(GHOST_TAG ": worker after  use_mm: current->mm=%px  (want %px)%s\n",
+		current->mm, gw_mm,
+		current->mm == gw_mm ? "  OK" : "  <<< kthread_use_mm 没生效");
+
+	if (current->mm != gw_mm) {
+		/* 不能继续 —— vm_mmap 会因为 current->mm 为空返回 -EACCES */
+		gw_addr = (unsigned long)-EACCES;
+		f_unuse_mm(gw_mm);
+		return;
+	}
+
 	addr = f_vm_mmap(NULL, 0, PAGE_SIZE,
 			 PROT_READ | PROT_WRITE | PROT_EXEC,
 			 MAP_PRIVATE | MAP_ANONYMOUS, 0);
+
+	pr_info(GHOST_TAG ": vm_mmap(RWX, 4096) = %px\n", (void *)addr);
+
 	f_unuse_mm(gw_mm);
 
 	gw_addr = addr;
