@@ -84,6 +84,7 @@ static int __init ghost_p9_init(void)
 	unsigned long off;
 	int hits_by_offset[MAX_STRUCT];
 	int total = 0;
+	int scanned = 0;
 	int i;
 	int a;
 
@@ -147,8 +148,20 @@ static int __init ghost_p9_init(void)
 		int rv;
 
 		rv = f_apvm(task, scan_addr + off, buf, len, FOLL_FORCE);
-		if (rv <= 0)
+		if (rv <= 0) {
+			pr_warn(GHOST_TAG ": 读 %px 失败 rv=%d\n",
+				(void *)(scan_addr + off), rv);
 			continue;
+		}
+
+		scanned += rv;
+
+		/* 第一块打印前 64 字节，确认到底读到了什么 */
+		if (off == 0) {
+			pr_info(GHOST_TAG ": 首块 rv=%d\n", rv);
+			pr_info(GHOST_TAG ": 前 64 字节: %*phN\n",
+				64, buf);
+		}
 
 		/* 按 align 对齐遍历每个"结构起点"，再看它内部每个 4 字节 */
 		for (i = 0; i + align <= rv; i += align) {
@@ -167,6 +180,8 @@ static int __init ghost_p9_init(void)
 			}
 		}
 	}
+
+	pr_info(GHOST_TAG ": 共扫描 %d 字节\n", scanned);
 
 	pr_info(GHOST_TAG ": ---- 共 %d 次命中 ----", total);
 	if (total > 0) {
