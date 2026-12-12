@@ -112,7 +112,7 @@ GHOST_HANDLERS(0)
 GHOST_HANDLERS(1)
 
 static void ghost_setup_probe(int i, const char *sym,
-			      kretprobe_entry_handler_t entry,
+			      kretprobe_handler_t entry,
 			      kretprobe_handler_t ret)
 {
 	memset(&ghost_krps[i], 0, sizeof(ghost_krps[i]));
