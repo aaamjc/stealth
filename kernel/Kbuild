@@ -5,3 +5,4 @@ obj-m += ghost_p2.o
 obj-m += ghost_p2b.o
 obj-m += ghost_p2c.o
 obj-m += ghost_p3.o
+obj-m += ghost_p3b.o
