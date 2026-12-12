@@ -27,8 +27,28 @@ struct ghost_env {
 
 #define GHOST_ENV_SENTINEL 0x47484F5354454E56ULL   // "GHOSTENV"
 
-__attribute__((section(".data"), used, visibility("default")))
-struct ghost_env g_env = {
+// ★ 必须用 static（内部链接）而不是 visibility("default")。
+//
+//   如果符号对外可见，链接器会生成 GOT，代码变成：
+//       adrp x9, 0x0
+//       ldr  x9, [x9, #0x140]     <- 从 GOT 取地址
+//   而 GOT 项里存的是**链接时的绝对偏移**（比如 0x190），需要运行时应用
+//   R_AARCH64_RELATIVE 重定位才能变成 base+0x190。我们没有加载器做这一步，
+//   于是读到的还是裸偏移 0x190，一访问就 SIGSEGV（实测 fault addr 0x190）。
+//
+//   改成内部链接后，链接器直接用 adrp+add 算 PC 相对地址，不需要 GOT，
+//   也就不需要运行时重定位 —— 这正是裸 blob 方案要的。
+// ★ 必须 static + volatile + 指定 section 名。
+//
+//   static   —— 内部链接，链接器用 adrp+add 直接算 PC 相对地址，
+//               不生成 GOT，也就不需要运行时重定位。
+//   volatile —— 阻止编译器假设「g_env 永远是 GHOSTENV 哨兵」而把 JNI 逻辑
+//               整个优化掉（实测会变成一句 return 0xE001）。
+//   section  —— 指定独立段名，好让 linker.ld 把 g_env 固定在 g_result 之前。
+//               否则链接器按它自己的顺序排，内核里硬编码的偏移就失效了
+//               （实测 g_env 和 g_result 的位置会对调）。
+static volatile struct ghost_env g_env
+    __attribute__((section(".data.ghost_env"))) = {
     .jni_get_created_vms = GHOST_ENV_SENTINEL,
     .vm_get_env = GHOST_ENV_SENTINEL,
     .android_log = GHOST_ENV_SENTINEL,
@@ -36,9 +56,13 @@ struct ghost_env g_env = {
 };
 
 // 结果槽：payload 执行时把中间结果写这里，方便内核读回来诊断。
-// 放在 .data 里，紧跟 g_env，保证在同一个映射页内。
-__attribute__((section(".data"), used, visibility("default")))
-volatile uint64_t g_result[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+//
+// 非零初值 + 指定 section：一来避免被归入 .bss（.bss 不占文件空间，写它就越界），
+// 二来让 linker.ld 能把它排在 g_env 之后，使内核里的偏移保持稳定。
+static volatile uint64_t g_result[8]
+    __attribute__((section(".data.ghost_result"))) = {
+    1, 0, 0, 0, 0, 0, 0, 0,
+};
 
 // JNI 类型：全部用不透明指针，避免依赖 jni.h
 typedef void* JavaVM_t;

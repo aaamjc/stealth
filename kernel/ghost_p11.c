@@ -50,7 +50,7 @@
 
 #define OFF_ENTRY    0x18     /* ArtMethod.entry_point */
 #define OFF_ENV      0x150    /* blob 里 g_env 的偏移 */
-#define OFF_ENTRY_FN 0x08     /* blob 里 ghost_entry 的偏移 */
+#define OFF_ENTRY_FN 0x000    /* blob 里 ghost_entry 的偏移 */
 #define OFF_RESULT   0x190    /* blob 里 g_result 的偏移 */
 
 static int target_pid;
