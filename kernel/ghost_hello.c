@@ -20,7 +20,34 @@
 #include <linux/init.h>
 #include <linux/kprobes.h>
 #include <linux/version.h>
+#include <linux/stddef.h>
 #include <generated/utsrelease.h>	// UTS_RELEASE
+
+/*
+ * 布局指纹。
+ *
+ * sizeof/offsetof 是编译期常量，塞进数组长度后符号表里就能读出来：
+ *     llvm-nm -S ghost_hello.ko | grep ghost_lp_
+ *
+ * 用途：在 insmod 之前就确认编译用的 struct module 和真机是否一致。
+ * 之前踩过的坑：disable CONFIG_MODULE_SIG 会让 sig_ok 字段消失，
+ * 它后面所有字段偏移集体前移 8 字节，加载时内核读到垃圾指针 → Oops。
+ */
+__used char ghost_lp_sizeof_module[sizeof(struct module)];
+__used char ghost_lp_off_name[offsetof(struct module, name)];
+__used char ghost_lp_off_mkobj[offsetof(struct module, mkobj)];
+__used char ghost_lp_off_kp[offsetof(struct module, kp)];
+__used char ghost_lp_off_init[offsetof(struct module, init)];
+__used char ghost_lp_off_sect_attrs[offsetof(struct module, sect_attrs)];
+__used char ghost_lp_off_notes_attrs[offsetof(struct module, notes_attrs)];
+__used char ghost_lp_off_core_layout[offsetof(struct module, core_layout)];
+__used char ghost_lp_off_arch[offsetof(struct module, arch)];
+#ifdef CONFIG_MODULE_UNLOAD
+__used char ghost_lp_off_exit[offsetof(struct module, exit)];
+#endif
+#ifdef CONFIG_MODULE_SIG
+__used char ghost_lp_off_sig_ok[offsetof(struct module, sig_ok)];
+#endif
 
 // 5.7+ kallsyms_lookup_name 不再 EXPORT_SYMBOL。
 // 标准取址技巧：注册一个 kprobe，注册成功后 kp.addr 就是目标符号地址。

@@ -51,9 +51,22 @@ jobs:
           # 关掉 MODVERSIONS：不生成 __versions 段、不在 vermagic 里拼 modversions。
           # 这两件事后面用 objcopy 统一补（见 Patch module for device kernel），
           # 比依赖 modpost 在缺 Module.symvers 时的行为更可控。
+          # 注意：MODVERSIONS 不影响 struct module 布局（crcs / gpl_crcs 无条件存在）。
           ./scripts/config --disable MODVERSIONS
-          # 关模块签名：真机 config 里的签名 key 路径在源码树里不存在
-          ./scripts/config --disable MODULE_SIG
+
+          # ★ 绝对不要 disable CONFIG_MODULE_SIG / MODULE_SIG_FORMAT
+          #   struct module 里有：
+          #       #ifdef CONFIG_MODULE_SIG
+          #           bool sig_ok;
+          #       #endif
+          #   一旦关掉，sig_ok 之后所有字段（sect_attrs / notes_attrs /
+          #   init / core_layout / arch / exit …）偏移全部前移 8 字节。
+          #   内核按真机布局读我们的 .gnu.linkonce.this_module → 读到垃圾指针
+          #   → mod_sysfs_setup 里 blr 跳进机器码 → Oops → 重启。
+          #   真机 config 里 MODULE_SIG=y、MODULE_SIG_ALL 未开，不签名的模块照样能加载，
+          #   而缺了字段才是致命的。
+          ./scripts/config --enable MODULE_SIG
+          ./scripts/config --enable MODULE_SIG_FORMAT
           ./scripts/config --disable MODULE_SIG_ALL
           ./scripts/config --disable MODULE_SIG_FORCE
           # 3) 关 LOCALVERSION_AUTO，否则 vermagic 会拼上 git describe
@@ -112,6 +125,24 @@ jobs:
             echo "=== $f ==="
             llvm-readelf -S "$f" | grep -E '__versions|\.modinfo'
             llvm-readelf -p .modinfo "$f" | grep -o 'vermagic=[^\[]*' | head -1
+          done
+
+      - name: Show struct module layout
+        run: |
+          echo "=== struct module 布局指纹（数组大小 = 偏移量） ==="
+          for f in kernel/*.ko; do
+            echo "--- $f ---"
+            llvm-nm -S --defined-only "$f" 2>/dev/null | grep ghost_lp_ | sort -k4 || true
+            echo "--- .gnu.linkonce.this_module 段 ---"
+            llvm-readelf -S "$f" | grep this_module || true
+          done
+          echo ""
+          echo "=== 影响 struct module 的 CONFIG（应与真机 config 一致） ==="
+          for k in MODULES MODULE_UNLOAD MODULE_SIG MODULE_SIG_FORMAT MODULE_SIG_ALL \
+                   MODVERSIONS SYSFS CFI_CLANG KALLSYMS TRACEPOINTS EVENT_TRACING \
+                   FTRACE LIVEPATCH MODULE_UNLOAD_TAINT_TRACKING JUMP_LABEL; do
+            v=$(grep -E "^CONFIG_${k}=" kernel-src/.config || echo "CONFIG_${k} is not set")
+            echo "  $v"
           done
 
       - name: Align vermagic
