@@ -5,18 +5,17 @@
 // 我们被 execmem 挡着，做不到。所以只能扫内存找。
 //
 // 扫之前必须先知道「扫哪里」。ArtMethod 数组在 ART 的 LinearAlloc 里，
-// 对应 maps 里的 [anon:dalvik-LinearAlloc] 之类的匿名段。
+// 对应 maps 里的 [anon:dalvik-*] 之类的匿名段。
 //
 // 但 6.1 内核的 struct mm_struct 带 __randomize_layout，BTF 把成员隐藏了，
 // 而且 VMA 挂在 maple tree 上而不是链表 —— 直接遍历 mm 里的 VMA 很麻烦。
 // 所以绕过去：读 /proc/<pid>/maps 这个文本文件，自己解析。
 //
-// 本步纯只读：
-//   filp_open("/proc/<pid>/maps") -> kernel_read -> 逐行匹配 -> printk
-// 不改任何内存，失败也只是读不到，目标进程无感。
+// 本步纯只读，失败也只是读不到，目标进程无感。
 //
-// 用法：insmod ghost_p4.ko target_pid=14979
-// 预期：打印出微信的 dalvik / libart 相关映射区间
+// v0.1.0 第一次跑读到了 0 行 —— 文件本身没问题（wc -l 是 7585 行），
+// 所以问题在读取这一侧。v0.2.0 加了逐级诊断：
+//   filp_open 指针 / 首读返回值 / 每块读取结果，一次就能定位断在哪。
 
 #include <linux/module.h>
 #include <linux/kernel.h>
@@ -25,6 +24,7 @@
 #include <linux/sched.h>
 #include <linux/slab.h>
 #include <linux/fs.h>
+#include <linux/err.h>
 #include <linux/version.h>
 
 #define GHOST_TAG "ghost_p4"
@@ -59,7 +59,6 @@ static void *ghost_lookup_func(const char *name)
 	return (void *)addr;
 }
 
-/* 一行是不是我们关心的 ART 区域 */
 static bool ghost_interesting(const char *line)
 {
 	return strstr(line, "dalvik") || strstr(line, "libart") ||
@@ -77,8 +76,9 @@ static int __init ghost_p4_init(void)
 	ssize_t n;
 	int total_lines = 0;
 	int hit_lines = 0;
+	int chunks = 0;
 
-	pr_info(GHOST_TAG ": ==== loaded ====\n");
+	pr_info(GHOST_TAG ": ==== loaded (v0.2.0) ====\n");
 
 	if (target_pid <= 0) {
 		pr_err(GHOST_TAG ": 需要 target_pid\n");
@@ -94,10 +94,11 @@ static int __init ghost_p4_init(void)
 	f_kernel_read = (fn_kernel_read)kln("kernel_read");
 	f_filp_close = (fn_filp_close)kln("filp_close");
 
+	pr_info(GHOST_TAG ": sym open=%px read=%px close=%px\n",
+		(void *)f_filp_open, (void *)f_kernel_read, (void *)f_filp_close);
+
 	if (!f_filp_open || !f_kernel_read || !f_filp_close) {
-		pr_err(GHOST_TAG ": 符号缺失 open=%px read=%px close=%px\n",
-		       (void *)f_filp_open, (void *)f_kernel_read,
-		       (void *)f_filp_close);
+		pr_err(GHOST_TAG ": 符号缺失\n");
 		return 0;
 	}
 
@@ -109,6 +110,7 @@ static int __init ghost_p4_init(void)
 		pr_err(GHOST_TAG ": filp_open 失败: %ld\n", PTR_ERR(f));
 		return 0;
 	}
+	pr_info(GHOST_TAG ": filp_open = %px\n", f);
 
 	buf = kmalloc(GHOST_CHUNK, GFP_KERNEL);
 	if (!buf) {
@@ -118,8 +120,16 @@ static int __init ghost_p4_init(void)
 	}
 
 	pr_info(GHOST_TAG ": ---- ART 相关映射 ----");
-	while ((n = f_kernel_read(f, buf, GHOST_CHUNK - 1, &pos)) > 0) {
+	while (1) {
 		char *p;
+
+		n = f_kernel_read(f, buf, GHOST_CHUNK - 1, &pos);
+		chunks++;
+		if (chunks <= 3)
+			pr_info(GHOST_TAG ": chunk %d: read=%ld pos=%lld\n",
+				chunks, (long)n, (long long)pos);
+		if (n <= 0)
+			break;
 
 		buf[n] = '\0';
 		p = buf;
@@ -142,8 +152,11 @@ static int __init ghost_p4_init(void)
 			p = nl + 1;
 		}
 	}
-	pr_info(GHOST_TAG ": ---- 共 %d 行，命中 %d 行 ----",
-		total_lines, hit_lines);
+
+	pr_info(GHOST_TAG ": ---- %d 块，共 %d 行，命中 %d 行 ----",
+		chunks, total_lines, hit_lines);
+	if (chunks > 0 && total_lines == 0)
+		pr_warn(GHOST_TAG ": 读到了数据但解析出 0 行，检查 buf 内容\n");
 
 	kfree(buf);
 	f_filp_close(f, NULL);
@@ -163,4 +176,4 @@ module_exit(ghost_p4_exit);
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("ghost P4-1: locate ART memory regions of target process");
 MODULE_AUTHOR("ghost");
-MODULE_VERSION("0.1.0");
+MODULE_VERSION("0.2.0");
