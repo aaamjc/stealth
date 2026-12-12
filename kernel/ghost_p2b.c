@@ -65,6 +65,11 @@ static int target_pid;
 module_param(target_pid, int, 0444);
 MODULE_PARM_DESC(target_pid, "pid to inject into");
 
+/* 1 = RW 失败时再试一次带 PROT_EXEC；0 = 只试 RW */
+static int rwx_probe = 1;
+module_param(rwx_probe, int, 0444);
+MODULE_PARM_DESC(rwx_probe, "also try PROT_EXEC when RW fails");
+
 static struct work_struct ghost_map_work;
 static struct work_struct ghost_unmap_work;
 static struct mm_struct *gw_mm;
@@ -106,11 +111,25 @@ static void ghost_map_fn(struct work_struct *work)
 		return;
 	}
 
+	/*
+	 * 先只请求 RW。上一版带 PROT_EXEC 时 vm_mmap 返回 -EACCES，
+	 * 而 mm/mmap.c 里匿名映射路径唯一的 EACCES 来源是
+	 *     error = security_mmap_addr(addr);
+	 * 也就是 SELinux 的 execmem 检查。先用 RW 确认是不是这一条。
+	 */
 	addr = f_vm_mmap(NULL, 0, PAGE_SIZE,
-			 PROT_READ | PROT_WRITE | PROT_EXEC,
+			 PROT_READ | PROT_WRITE,
 			 MAP_PRIVATE | MAP_ANONYMOUS, 0);
 
-	pr_info(GHOST_TAG ": vm_mmap(RWX, 4096) = %px\n", (void *)addr);
+	pr_info(GHOST_TAG ": vm_mmap(RW, 4096) = %px\n", (void *)addr);
+
+	if (IS_ERR_VALUE(addr) && rwx_probe) {
+		pr_info(GHOST_TAG ": 再试一次带 PROT_EXEC ...\n");
+		addr = f_vm_mmap(NULL, 0, PAGE_SIZE,
+				 PROT_READ | PROT_WRITE | PROT_EXEC,
+				 MAP_PRIVATE | MAP_ANONYMOUS, 0);
+		pr_info(GHOST_TAG ": vm_mmap(RWX, 4096) = %px\n", (void *)addr);
+	}
 
 	f_unuse_mm(gw_mm);
 
