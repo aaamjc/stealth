@@ -14,7 +14,7 @@
 // 本步纯只读，失败也只是读不到，目标进程无感。
 //
 // v0.1.0 第一次跑读到了 0 行 —— 文件本身没问题（wc -l 是 7585 行），
-// 所以问题在读取这一侧。v0.2.0 加了逐级诊断：
+// 所以问题在读取这一侧。v0.3.0 加了逐级诊断：
 //   filp_open 指针 / 首读返回值 / 每块读取结果，一次就能定位断在哪。
 
 #include <linux/module.h>
@@ -30,6 +30,11 @@
 #define GHOST_TAG "ghost_p4"
 #define GHOST_CHUNK 65536
 
+// v0.3.0 诊断结论：kernel_read 返回 -22。它的实现是
+//     if (unlikely(!file->f_op->read)) return -EINVAL;
+// 而现代内核（含 procfs）的文件操作改用 read_iter，f_op->read 是 NULL。
+// 所以改用 __kernel_read —— 它走 init_sync_kiocb + iov_iter_kernel +
+// call_read_iter 这条路线，能正确读 procfs。kernel_read 只是它的 inline 包装。
 typedef struct file *(*fn_filp_open)(const char *filename, int flags,
 				     umode_t mode);
 typedef ssize_t (*fn_kernel_read)(struct file *file, void *buf,
@@ -78,7 +83,7 @@ static int __init ghost_p4_init(void)
 	int hit_lines = 0;
 	int chunks = 0;
 
-	pr_info(GHOST_TAG ": ==== loaded (v0.2.0) ====\n");
+	pr_info(GHOST_TAG ": ==== loaded (v0.3.0) ====\n");
 
 	if (target_pid <= 0) {
 		pr_err(GHOST_TAG ": 需要 target_pid\n");
@@ -91,10 +96,10 @@ static int __init ghost_p4_init(void)
 		return 0;
 	}
 	f_filp_open = (fn_filp_open)kln("filp_open");
-	f_kernel_read = (fn_kernel_read)kln("kernel_read");
+	f_kernel_read = (fn_kernel_read)kln("__kernel_read");
 	f_filp_close = (fn_filp_close)kln("filp_close");
 
-	pr_info(GHOST_TAG ": sym open=%px read=%px close=%px\n",
+	pr_info(GHOST_TAG ": sym open=%px read(__kernel_read)=%px close=%px\n",
 		(void *)f_filp_open, (void *)f_kernel_read, (void *)f_filp_close);
 
 	if (!f_filp_open || !f_kernel_read || !f_filp_close) {
@@ -176,4 +181,4 @@ module_exit(ghost_p4_exit);
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("ghost P4-1: locate ART memory regions of target process");
 MODULE_AUTHOR("ghost");
-MODULE_VERSION("0.2.0");
+MODULE_VERSION("0.3.0");
